@@ -1,4 +1,4 @@
-const CACHE_NAME = 'schedule-check-v2-cache';
+const CACHE_NAME = 'nexa-v3-cache';
 const ASSETS = [
   './',
   './index.html',

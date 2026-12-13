@@ -1,13 +1,13 @@
 {
-  "name": "Schedule Check \u2014 Daily Checksheet",
-  "short_name": "Schedule Check",
-  "description": "Futuristic Black-night daily checksheet, habit tracker, and mini schedule checker.",
+  "name": "Nexa \u2014 Daily Checksheet",
+  "short_name": "Nexa",
+  "description": "Minimalist daily checksheet, habit tracker, and schedule planner.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#050712",
-  "theme_color": "#050712",
+  "background_color": "#0c0f16",
+  "theme_color": "#0c0f16",
   "icons": [
     {
       "src": "./icon-192.png",
