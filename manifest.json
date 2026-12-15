@@ -1,13 +1,13 @@
 {
-  "name": "Nexa \u2014 Daily Checksheet",
+  "name": "Nexa \u2014 Schedule Checker",
   "short_name": "Nexa",
-  "description": "Minimalist daily checksheet, habit tracker, and schedule planner.",
+  "description": "Dual-workspace Personal & Official schedule checker.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0c0f16",
-  "theme_color": "#0c0f16",
+  "background_color": "#0d1017",
+  "theme_color": "#0d1017",
   "icons": [
     {
       "src": "./icon-192.png",
