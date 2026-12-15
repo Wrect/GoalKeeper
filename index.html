@@ -2090,7 +2090,7 @@
       if (ver.freqType === 'once') return ver.effectiveFrom === dateStr;
       if (ver.freqType === 'daily') return true;
       if (ver.freqType === 'frequent_days') {
-        const cycle = Math.min(6, Math.max(2, parseInt(ver.cycleDays, 10) || 2));
+        const cycle = Math.max(2, parseInt(ver.cycleDays, 10) || 2);
         const diff = daysBetween(ver.effectiveFrom, dateStr);
         return diff >= 0 && diff % cycle === 0;
       }
@@ -4123,6 +4123,196 @@
       document.getElementById('exportJsonBtn').click();
     };
 
+    function timeToWindow(timeStr) {
+      if (!timeStr || typeof timeStr !== 'string') return 'Anytime';
+      const hr = parseInt(timeStr.split(':')[0], 10);
+      if (isNaN(hr)) return 'Anytime';
+      if (hr < 12) return 'Morning';
+      if (hr < 18) return 'Afternoon';
+      return 'Evening';
+    }
+
+    function normalizeImportedState(imported, currentState) {
+      if (!imported || typeof imported !== 'object') {
+        throw new Error('JSON root must be an object');
+      }
+      const todayStr = getLocalTodayStr();
+      const isV4 = Array.isArray(imported.taskTemplates) || Array.isArray(imported.oneOffTasks);
+
+      let taskTemplates = [];
+      let oneOffTasks = [];
+
+      if (isV4) {
+        taskTemplates = Array.isArray(imported.taskTemplates) ? imported.taskTemplates : [];
+        oneOffTasks = Array.isArray(imported.oneOffTasks) ? imported.oneOffTasks : [];
+      } else if (Array.isArray(imported.tasks)) {
+        // Migrate v2 (2.0.0-fresh) and v3 (3.0.0-nexa) task arrays into v4 taskTemplates + oneOffTasks
+        const freqMap = { daily: 1, every_2_days: 2, every_3_days: 3, weekly: 7, biweekly: 14 };
+        imported.tasks.forEach((t, idx) => {
+          if (!t || !t.title) return;
+          const freq = t.frequency || (t.recurring ? 'daily' : 'once');
+          const win = t.timeWindow || timeToWindow(t.time);
+          const domain = t.domain || t.category || 'Productivity';
+          const subs = Array.isArray(t.subtasks) ? t.subtasks : [];
+
+          if (freq === 'once') {
+            oneOffTasks.push({
+              id: t.id || ('imp_o_' + Date.now() + '_' + idx),
+              workspace: t.workspace === 'official' ? 'official' : 'personal',
+              title: t.title,
+              domain,
+              timeWindow: win,
+              date: t.targetDate || t.date || t.startDate || t.createdDate || todayStr,
+              startTime: t.startTime || t.time || '',
+              endTime: t.endTime || '',
+              deadline: t.deadline || '',
+              order: idx + 1,
+              subtasks: subs,
+              delayHistory: Array.isArray(t.delayHistory) ? t.delayHistory : []
+            });
+          } else {
+            const cycle = Math.max(1, parseInt(t.intervalDays, 10) || freqMap[freq] || 1);
+            const freqType = cycle === 1 ? 'daily' : 'frequent_days';
+            taskTemplates.push({
+              id: t.id || ('imp_t_' + Date.now() + '_' + idx),
+              workspace: 'personal',
+              deletedFrom: null,
+              versions: [
+                {
+                  effectiveFrom: t.startDate || t.createdDate || '2026-01-01',
+                  title: t.title,
+                  domain,
+                  freqType,
+                  cycleDays: cycle,
+                  weekDays: Array.isArray(t.weekDays) ? t.weekDays : [],
+                  timeWindow: win,
+                  subtasks: subs
+                }
+              ]
+            });
+          }
+        });
+      } else {
+        taskTemplates = currentState.taskTemplates;
+        oneOffTasks = currentState.oneOffTasks;
+      }
+
+      // Normalize completions (supports both legacy boolean { t1: true } and v4 { t1: { checked, subtasks } })
+      const completions = {};
+      if (imported.completions && typeof imported.completions === 'object') {
+        Object.entries(imported.completions).forEach(([dStr, dayMap]) => {
+          if (!dayMap || typeof dayMap !== 'object') return;
+          completions[dStr] = {};
+          Object.entries(dayMap).forEach(([tId, val]) => {
+            if (typeof val === 'boolean') {
+              completions[dStr][tId] = { checked: val, subtasks: {} };
+            } else if (val && typeof val === 'object') {
+              completions[dStr][tId] = {
+                checked: !!val.checked,
+                subtasks: (val.subtasks && typeof val.subtasks === 'object') ? val.subtasks : {}
+              };
+            }
+          });
+        });
+      } else {
+        Object.assign(completions, currentState.completions || {});
+      }
+
+      // Normalize dailyLogs (supports both legacy "YYYY-MM-DD" and v4 "YYYY-MM-DD::personal")
+      const dailyLogs = {};
+      if (imported.dailyLogs && typeof imported.dailyLogs === 'object') {
+        Object.entries(imported.dailyLogs).forEach(([k, val]) => {
+          if (typeof val !== 'string') return;
+          const normKey = k.includes('::') ? k : `${k}::personal`;
+          dailyLogs[normKey] = val;
+        });
+      } else {
+        Object.assign(dailyLogs, currentState.dailyLogs || {});
+      }
+
+      // Normalize taskNotes (supports both flat { taskId: "text" } and date-keyed { "YYYY-MM-DD": { taskId: "text" } })
+      const taskNotes = {};
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      if (imported.taskNotes && typeof imported.taskNotes === 'object') {
+        Object.entries(imported.taskNotes).forEach(([k, val]) => {
+          if (dateRegex.test(k) && val && typeof val === 'object') {
+            taskNotes[k] = { ...val };
+          } else if (typeof val === 'string' && val.trim()) {
+            if (!taskNotes[todayStr]) taskNotes[todayStr] = {};
+            taskNotes[todayStr][k] = val;
+          }
+        });
+      }
+
+      // Normalize standalone notes
+      const notes = Array.isArray(imported.notes)
+        ? imported.notes.map((n, idx) => ({
+            id: n.id || ('imp_n_' + Date.now() + '_' + idx),
+            effectiveDate: n.effectiveDate || (n.updatedAt ? String(n.updatedAt).slice(0, 10) : todayStr),
+            title: n.title || 'Untitled',
+            tag: n.tag || 'General',
+            body: n.body || ''
+          }))
+        : (currentState.notes || []);
+
+      // Normalize goals
+      const goals = Array.isArray(imported.goals)
+        ? imported.goals.map((g, idx) => ({
+            id: g.id || ('imp_g_' + Date.now() + '_' + idx),
+            title: g.title || 'Goal',
+            category: g.category || 'CAD & YouTube',
+            targetDate: g.targetDate || todayStr,
+            notes: g.notes || '',
+            completed: !!g.completed,
+            milestones: Array.isArray(g.milestones) ? g.milestones : [],
+            delayHistory: Array.isArray(g.delayHistory) ? g.delayHistory : []
+          }))
+        : (currentState.goals || []);
+
+      // Normalize addictions / detox habits (supports v3 string logs and v4 object logs)
+      const addictions = Array.isArray(imported.addictions)
+        ? imported.addictions.map((h, idx) => {
+            const normLogs = {};
+            if (h.logs && typeof h.logs === 'object') {
+              Object.entries(h.logs).forEach(([dStr, val]) => {
+                if (typeof val === 'string') {
+                  normLogs[dStr] = { status: val, minutesUsed: 0 };
+                } else if (val && typeof val === 'object') {
+                  normLogs[dStr] = { status: val.status || 'clean', minutesUsed: Number(val.minutesUsed) || 0 };
+                }
+              });
+            }
+            return {
+              id: h.id || ('imp_a_' + Date.now() + '_' + idx),
+              name: h.name || 'Habit',
+              regularRule: h.regularRule || (h.trigger ? `Trigger: ${h.trigger}` : 'No scrolling on regular days'),
+              leverageCapMinutes: Math.max(5, parseInt(h.leverageCapMinutes, 10) || 45),
+              leverageWeekdays: Array.isArray(h.leverageWeekdays) ? h.leverageWeekdays : [],
+              leverageDates: Array.isArray(h.leverageDates) ? h.leverageDates : [],
+              replacement: h.replacement || '',
+              startDate: h.startDate || todayStr,
+              logs: normLogs
+            };
+          })
+        : (currentState.addictions || []);
+
+      return {
+        version: '4.1.1-nexa-dual',
+        taskTemplates,
+        oneOffTasks,
+        skippedOccurrences: (imported.skippedOccurrences && typeof imported.skippedOccurrences === 'object') ? imported.skippedOccurrences : {},
+        goals,
+        addictions,
+        dailyAnchors: (imported.dailyAnchors && typeof imported.dailyAnchors === 'object') ? imported.dailyAnchors : (currentState.dailyAnchors || {}),
+        completions,
+        taskNotes,
+        dailyLogs,
+        notes,
+        // Clear frozen snapshots on legacy import so historical dates immediately render imported data
+        dailySnapshots: (isV4 && imported.dailySnapshots && typeof imported.dailySnapshots === 'object') ? imported.dailySnapshots : {}
+      };
+    }
+
     document.getElementById('importJsonBtn').onclick = () => document.getElementById('importFileInput').click();
     document.getElementById('importFileInput').onchange = (e) => {
       const file = e.target.files[0];
@@ -4130,13 +4320,18 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const imported = JSON.parse(reader.result);
-          state = { ...state, ...imported };
+          const cleanText = String(reader.result || '').replace(/^\uFEFF/, '').trim();
+          const imported = JSON.parse(cleanText);
+          state = normalizeImportedState(imported, state);
           saveState();
+          const totalTasks = state.taskTemplates.length + state.oneOffTasks.length;
           renderAll();
-          showToast('JSON data imported');
+          showToast(`Imported ${totalTasks} tasks & ${state.notes.length} notes`);
         } catch (err) {
-          showToast('Invalid JSON file');
+          console.error('JSON import error:', err);
+          showToast('Invalid JSON file format');
+        } finally {
+          e.target.value = '';
         }
       };
       reader.readAsText(file);
